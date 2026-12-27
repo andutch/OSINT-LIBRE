@@ -133,20 +133,22 @@ def send_notifications(alerts):
     body = "AUTOMATED OSINT ALERT — CUBA MONITOR\n\n" + "\n\n".join(alerts)
     subject = f"ALERT: {len(alerts)} Cuba Monitor Signal(s) Triggered"
 
-    # 1. Email via Gmail SMTP
+# 1. Email via Gmail SMTP
     user = os.environ.get("EMAIL_USER")
     password = os.environ.get("EMAIL_PASS")
-    recipient = os.environ.get("EMAIL_TO")
-    if user and password and recipient:
+    recipients_raw = os.environ.get("EMAIL_TO", "")
+    recipients = [e.strip() for e in recipients_raw.split(",") if e.strip()]
+
+    if user and password and recipients:
         msg = MIMEText(body)
         msg["Subject"] = subject
         msg["From"] = user
-        msg["To"] = recipient
+        msg["To"] = ", ".join(recipients)
         with smtplib.SMTP("smtp.gmail.com", 587) as server:
             server.starttls()
             server.login(user, password)
-            server.sendmail(user, recipient, msg.as_string())
-        print("[Notify] Email sent.")
+            server.sendmail(user, recipients, msg.as_string())
+        print(f"[Notify] Email sent to {len(recipients)} recipient(s).")
 
     # 2. Optional instant phone push via ntfy.sh
     ntfy_topic = os.environ.get("NTFY_TOPIC")
