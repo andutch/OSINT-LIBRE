@@ -1,15 +1,19 @@
+import json
 import os
-import time
 import smtplib
-import requests
+import time
 from email.mime.text import MIMEText
+import requests
 from obspy import UTCDateTime
 from obspy.clients.fdsn import Client
 from obspy.signal.trigger import classic_sta_lta
 
 # --- TUNABLE THRESHOLDS ---
-SEISMIC_STA_LTA_THRESHOLD = 4.5
-MIL_COUNT_THRESHOLD = 4  # Alert if this many military aircraft enter the box
+SEISMIC_STA_LTA_THRESHOLD = 5.0
+MIL_COUNT_THRESHOLD = 4
+COOLDOWN_MINUTES = 45
+STATE_FILE = "alert_state.json"
+
 # Bounding box: Cuba + Florida Straits + Windward Passage
 LAT_MIN, LAT_MAX = 19.0, 25.0
 LON_MIN, LON_MAX = -85.5, -73.5
@@ -18,11 +22,28 @@ PRIORITY_TYPES = {
     "P8", "B52", "B1", "B2", "F15", "F16", "F18", "F22", "F35"
 }
 
+# Optional: add exact Polymarket event slugs (from the URL) if you want specific markets tracked
+POLYMARKET_SLUGS = []
+
+
+def load_state():
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+
+def save_state(state):
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+
 
 def check_seismic():
-    alerts = []
     try:
-        client = Client("IRIS")
+        client = Client("EARTHSCOPE")
         end = UTCDateTime.now()
         start = end - 360  # Last 6 minutes
         st = client.get_waveforms("CU", "GTBY", "00", "BHZ", start, end)
@@ -36,7 +57,6 @@ def check_seismic():
         print(f"[Seismic] GTBY max STA/LTA: {max_ratio:.2f}")
 
         if max_ratio >= SEISMIC_STA_LTA_THRESHOLD:
-            # Cross-check USGS to filter out natural earthquakes in last 20 mins
             usgs_url = "https://earthquake.usgs.gov/fdsnws/event/1/query"
             params = {
                 "format": "geojson",
@@ -54,17 +74,16 @@ def check_seismic():
                 print(f"[Seismic] Suppressed: USGS logged M{mag} quake ({place})")
             else:
                 peak_time = tr.stats.starttime + (cft.argmax() / df)
-                alerts.append(
+                return (
                     f"SEISMIC SPIKE (CU.GTBY): STA/LTA={max_ratio:.2f} at {peak_time} UTC "
                     f"(No matching USGS earthquake logged)"
                 )
     except Exception as e:
         print(f"[Seismic] Error: {e}")
-    return alerts
+    return None
 
 
 def check_military_flights():
-    alerts = []
     try:
         headers = {}
         adsb_key = os.environ.get("ADSBLOL_KEY")
@@ -94,23 +113,23 @@ def check_military_flights():
 
         if priority_hits or len(in_box) >= MIL_COUNT_THRESHOLD:
             summary = "\n  - ".join(in_box[:10])
-            alerts.append(
-                f"MILITARY AIRCRAFT ACTIVITY ({len(in_box)} total, {len(priority_hits)} priority):\n  - {summary}"
+            return (
+                f"MILITARY AIRCRAFT ACTIVITY ({len(in_box)} total, {len(priority_hits)} priority):\n"
+                f"  - {summary}"
             )
     except Exception as e:
         print(f"[ADS-B] Error: {e}")
-    return alerts
+    return None
 
 
 def check_cuba_internet():
-    alerts = []
     try:
         now = int(time.time())
         url = "https://api.ioda.inetintel.cc.gatech.edu/v2/outages/alerts"
         params = {
             "entityType": "country",
             "entityCode": "CU",
-            "from": now - 900,  # Last 15 minutes
+            "from": now - 900,
             "until": now,
         }
         r = requests.get(url, params=params, timeout=15)
@@ -121,19 +140,62 @@ def check_cuba_internet():
 
         if active:
             sources = ", ".join({a.get("datasource", "unknown") for a in active})
-            alerts.append(
-                f"CUBA INTERNET OUTAGE ALERT (IODA): {len(active)} alert(s) triggered via {sources}"
-            )
+            return f"CUBA INTERNET OUTAGE ALERT (IODA): {len(active)} alert(s) triggered via {sources}"
     except Exception as e:
         print(f"[IODA] Error: {e}")
-    return alerts
+    return None
 
 
-def send_notifications(alerts):
-    body = "AUTOMATED OSINT ALERT — CUBA MONITOR\n\n" + "\n\n".join(alerts)
-    subject = f"ALERT: {len(alerts)} Cuba Monitor Signal(s) Triggered"
+def get_polymarket_odds():
+    """Fetch live Yes odds for active Cuba markets from Polymarket's public Gamma API."""
+    lines = []
+    try:
+        markets = []
+        if POLYMARKET_SLUGS:
+            for slug in POLYMARKET_SLUGS:
+                r = requests.get(
+                    "https://gamma-api.polymarket.com/events",
+                    params={"slug": slug},
+                    timeout=10,
+                )
+                for ev in r.json():
+                    markets.extend(ev.get("markets", []))
+        else:
+            r = requests.get(
+                "https://gamma-api.polymarket.com/markets",
+                params={"closed": "false", "limit": 100, "order": "volume24hr", "ascending": "false"},
+                timeout=10,
+            )
+            for m in r.json():
+                q = (m.get("question") or "").lower()
+                if "cuba" in q and any(k in q for k in ("strike", "military", "invade", "attack", "us ", "u.s.")):
+                    markets.append(m)
 
-# 1. Email via Gmail SMTP
+        for m in markets[:5]:
+            question = m.get("question", "Unknown market")
+            raw_prices = m.get("outcomePrices", "[]")
+            prices = json.loads(raw_prices) if isinstance(raw_prices, str) else raw_prices
+            yes_pct = f"{float(prices[0]) * 100:.1f}%" if prices else "N/A"
+            vol = float(m.get("volume24hr") or 0)
+            lines.append(f"  - {question}: YES {yes_pct} (24h vol: ${vol:,.0f})")
+    except Exception as e:
+        print(f"[Polymarket] Error: {e}")
+
+    if lines:
+        return "LIVE POLYMARKET ODDS:\n" + "\n".join(lines)
+    return "LIVE POLYMARKET ODDS: No matching active Cuba strike markets found."
+
+
+def send_notifications(severity, triggered_alerts, market_snapshot):
+    subject = f"[{severity}] Cuba Monitor: {', '.join(triggered_alerts.keys()).upper()}"
+    body_parts = [
+        f"SEVERITY: {severity} ({len(triggered_alerts)} signal(s) active)",
+        market_snapshot,
+        "--- TRIGGERED SIGNALS ---",
+        *triggered_alerts.values(),
+    ]
+    body = "\n\n".join(body_parts)
+
     user = os.environ.get("EMAIL_USER")
     password = os.environ.get("EMAIL_PASS")
     recipients_raw = os.environ.get("EMAIL_TO", "")
@@ -148,30 +210,46 @@ def send_notifications(alerts):
             server.starttls()
             server.login(user, password)
             server.sendmail(user, recipients, msg.as_string())
-        print(f"[Notify] Email sent to {len(recipients)} recipient(s).")
-
-    # 2. Optional instant phone push via ntfy.sh
-    ntfy_topic = os.environ.get("NTFY_TOPIC")
-    if ntfy_topic:
-        requests.post(
-            f"https://ntfy.sh/{ntfy_topic}",
-            data=body.encode("utf-8"),
-            headers={"Title": subject, "Priority": "urgent"},
-            timeout=10,
-        )
-        print("[Notify] ntfy push sent.")
+        print(f"[Notify] {severity} email sent to {len(recipients)} recipient(s).")
 
 
 def main():
-    alerts = []
-    alerts.extend(check_seismic())
-    alerts.extend(check_military_flights())
-    alerts.extend(check_cuba_internet())
+    state = load_state()
+    now = time.time()
+    cooldown_sec = COOLDOWN_MINUTES * 60
 
-    if alerts:
-        send_notifications(alerts)
-    else:
+    checks = {
+        "seismic": check_seismic(),
+        "adsb": check_military_flights(),
+        "ioda": check_cuba_internet(),
+    }
+    active = {k: v for k, v in checks.items() if v is not None}
+
+    if not active:
         print("All clear — no alerts triggered.")
+        return
+
+    severity = "CRITICAL" if len(active) >= 2 else "WATCH"
+
+    # Suppress duplicate WATCH alerts inside cooldown, but NEVER suppress a CRITICAL escalation
+    if severity == "CRITICAL":
+        to_send = active
+    else:
+        to_send = {
+            k: v for k, v in active.items()
+            if (now - state.get(k, 0)) >= cooldown_sec
+        }
+
+    if not to_send:
+        print(f"[Cooldown] Suppressed repeat alert(s) for {list(active.keys())} (within {COOLDOWN_MINUTES}m).")
+        return
+
+    market_snapshot = get_polymarket_odds()
+    send_notifications(severity, to_send, market_snapshot)
+
+    for k in to_send:
+        state[k] = now
+    save_state(state)
 
 
 if __name__ == "__main__":
