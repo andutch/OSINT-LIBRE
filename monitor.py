@@ -8,7 +8,7 @@ from obspy.clients.fdsn import Client
 from obspy.signal.trigger import classic_sta_lta
 
 # --- TUNABLE THRESHOLDS ---
-SEISMIC_STA_LTA_THRESHOLD = 4.5
+SEISMIC_STA_LTA_THRESHOLD = 0.1
 MIL_COUNT_THRESHOLD = 4  # Alert if this many military aircraft enter the box
 # Bounding box: Cuba + Florida Straits + Windward Passage
 LAT_MIN, LAT_MAX = 19.0, 25.0
