@@ -1,12 +1,12 @@
 # Cuba OSINT Monitor
 
-An automated, near-real-time open-source intelligence (OSINT) monitor that runs every 5 minutes via GitHub Actions. It watches three independent public telemetry feeds across Cuba, logs live **Polymarket** odds on every run, and sends tiered email alerts to your team when anomalies are detected.
+An automated, near-real-time open-source intelligence (OSINT) monitor powered by GitHub Actions and triggered every 5 minutes via **cron-job.org** (`workflow_dispatch`). It watches three independent public telemetry feeds across Cuba, logs live **Polymarket** odds on every run, and sends tiered email alerts to your team when anomalies are detected.
 
 ## Project Structure
 
 ```text
 OSINT-LIBRE/
-├── .github/workflows/monitor.yml  # GitHub Actions 5-minute schedule & cache
+├── .github/workflows/monitor.yml  # GitHub Actions workflow_dispatch runner & cache
 ├── config.py                      # All thresholds, per-station limits, bounding box, slugs
 ├── sensors.py                     # Seismic, ADS-B, IODA, and Polymarket fetchers
 ├── notify.py                      # Cooldown state & multi-recipient Gmail delivery
@@ -67,10 +67,29 @@ Go to **Settings → Secrets and variables → Actions → New repository secret
 | `EMAIL_TO` | Comma-separated recipient email(s) (e.g., `a@gmail.com, b@gmail.com`) | Yes |
 | `ADSBLOL_KEY` | Free adhoc API key from [adsb.lol/mmb](https://adsb.lol/mmb) to avoid shared-IP rate limits | Optional |
 
-### 3. Enable & Test the Workflow
+### 3. Test the Workflow Manually
 1. Go to the **Actions** tab and enable workflows if prompted.
-2. Select **Cuba OSINT Monitor** → click **Run workflow** to trigger a manual test.
+2. Select **Cuba OSINT Monitor** → click **Run workflow**.
 3. Open the run logs under **Run monitor script** to verify all 4 seismic stations, ADS-B, IODA, and Polymarket odds return clean readings.
+
+### 4. Set Up Reliable 5-Minute Scheduling (`cron-job.org`)
+Because GitHub Actions' built-in `schedule` cron frequently delays or drops 5-minute intervals, this repo triggers runs externally via GitHub's `workflow_dispatch` API:
+
+1. **Create a Fine-Grained GitHub Token:**
+   * Go to GitHub **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+   * Scope it to **Only select repositories** → this repo.
+   * Under **Repository permissions**, set **Actions** to **Read and write** (leave all others as No access).
+2. **Create a Free Cronjob on [cron-job.org](https://cron-job.org):**
+   * **URL:** `https://api.github.com/repos/<OWNER>/<REPO>/actions/workflows/monitor.yml/dispatches`
+   * **Schedule:** Every **5 minutes**
+   * **Method:** `POST`
+   * **Headers:**
+     * `Accept`: `application/vnd.github+json`
+     * `Authorization`: `Bearer <YOUR_GITHUB_TOKEN>`
+     * `Content-Type`: `application/json`
+     * `User-Agent`: `osint-libre-cron`
+   * **Request Body:** `{"ref":"main"}`
+   * Click **Test Run** and confirm an HTTP `204 No Content` response before saving.
 
 ---
 
@@ -89,7 +108,6 @@ All tunable settings live in **`config.py`**—no need to edit sensor or alertin
 
 ## Turning It Off & Limitations
 
-* **Disable Monitoring:** Go to **Actions → Cuba OSINT Monitor → `...` (top right) → Disable workflow**.
-* **GitHub Actions Cron Delay:** Scheduled workflows run approximately every 5 minutes, though GitHub may delay or drop runs during peak load.
-* **60-Day Inactivity Pause:** GitHub automatically disables scheduled workflows if a public repository has no commits for 60 days.
+* **Disable Monitoring:** Disable or delete the job in **cron-job.org**, or go to **Actions → Cuba OSINT Monitor → `...` (top right) → Disable workflow**.
+* **Token Expiration:** Fine-grained GitHub tokens expire on the date you set when creating them—rotate the token in cron-job.org's `Authorization` header before it expires to avoid interrupted runs.
 * **`CW` Station Uptime:** Cuban national network (`CW`) stations rely on local power and telecoms and may occasionally drop out or run noisier than `CU.GTBY`; unavailable stations are logged and skipped without crashing the run.
