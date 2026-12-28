@@ -223,6 +223,9 @@ def main():
         "adsb": check_military_flights(),
         "ioda": check_cuba_internet(),
     }
+    market_snapshot = get_polymarket_odds()
+    print(f"[Polymarket]\n{market_snapshot}")
+
     active = {k: v for k, v in checks.items() if v is not None}
 
     if not active:
@@ -244,7 +247,6 @@ def main():
         print(f"[Cooldown] Suppressed repeat alert(s) for {list(active.keys())} (within {COOLDOWN_MINUTES}m).")
         return
 
-    market_snapshot = get_polymarket_odds()
     send_notifications(severity, to_send, market_snapshot)
 
     for k in to_send:
