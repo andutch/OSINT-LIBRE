@@ -4,7 +4,7 @@ STATE_FILE = "alert_state.json"
 
 # --- SEISMIC (Per-station STA/LTA thresholds) ---
 SEISMIC_STATIONS = [
-    {"net": "CU", "sta": "GTBY", "label": "Guantanamo Bay (East)",   "threshold": 5.0},
+    {"net": "CU", "sta": "GTBY", "label": "Guantanamo Bay (East)",   "threshold": 6.0},
     {"net": "CW", "sta": "SOR",  "label": "Soroa / West Havana",     "threshold": 5.5},
     {"net": "CW", "sta": "CAMR", "label": "Matanzas / East Havana",  "threshold": 6.0},
     {"net": "CW", "sta": "MGV",  "label": "Villa Clara (Central)",   "threshold": 5.5},
